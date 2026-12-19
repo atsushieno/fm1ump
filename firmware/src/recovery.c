@@ -65,6 +65,9 @@ static void recovery_main(void)
                   flash_ok ? "OPEN THE INSTALLER" : "UNKNOWN FLASH", C_WHITE, 1);
     draw_text_box(0, 164, 240, &FONT_S, "AUDIO OFF", C_WHITE, 1);
     lcd_sync();
+#if FELUCCA_UMP
+    usb_ump_on = 0;                          /* the rescue as it always was: USB-MIDI 1.0 only, nothing new in the way */
+#endif
     usb_start();
     for (;;) recovery_step();
 }

@@ -18,7 +18,13 @@
  * phones and apps that only take 48 kHz: the host picks the rate with SET_CUR (two discrete rates in the one alt
  * setting). The engines stay at 44.1 kHz; at 48 kHz uac_tap48 resamples (a polyphase FIR 160 / 147, uac_fir.h:
  * 12 taps a phase, Q15, Felucca's 24 x Q30 made smaller) into the ring. 44.1 kHz, the rate until a host asks
- * for another, sends the samples as before, bit for bit. */
+ * for another, sends the samples as before, bit for bit.
+ * FELUCCA_UMP=1 makes it a USB-MIDI 2.0 device: the MIDIStreaming interface gets an alternate setting 1 (UMP, on
+ * the same EP1 pair) beside the USB-MIDI 1.0 one (alt 0), so a host that knows MIDI 2.0 (macOS 14, Windows MIDI
+ * Services, Linux 6.5, Android 13) takes UMP and any other host goes on with MIDI 1.0. The rings, midi_get /
+ * midi_send and the SysEx frames stay USB-MIDI 1.0 event packets: usb_ump.h turns them into UMP and back at EP1.
+ * usb_ump_on = 0 before usb_start presents the device as without it (the USB rescue does: recovery.c). The update
+ * loader leaves it off. Not with FELUCCA_CDC. */
 #include "../hal/fm1_usb.h"   /* registers; relative, so the loader and the host tests find it too */
 #ifndef FELUCCA_CDC
 #define FELUCCA_CDC 0
@@ -32,6 +38,12 @@
 #if !FELUCCA_UAC
 #undef FELUCCA_UAC_48K
 #define FELUCCA_UAC_48K 0
+#endif
+#ifndef FELUCCA_UMP
+#define FELUCCA_UMP 0
+#endif
+#if FELUCCA_UMP && FELUCCA_CDC
+#error "FELUCCA_UMP: not with FELUCCA_CDC (its descriptor variants do not know alt 1)"
 #endif
 enum { S_FADDR = 0, S_POWER = 1, S_INTRTX1 = 2, S_INTRTX2 = 3, S_INTRRX1 = 4, S_INTRRX2 = 5, S_INTRUSB = 6,
        S_INTRTX1E = 7, S_INTRTX2E = 8, S_INTRRX1E = 9, S_INTRRX2E = 10, S_INTRUSBE = 11, S_FRAME1 = 12,
@@ -142,6 +154,7 @@ static struct {
     volatile uint8_t ota_req;    /* F0 22 24 35 7F F7: M-UPGRADE upgrade command (FELUCCA_OTA) */
     uint8_t rx_pend;             /* EP1 OUT packet seen, not yet taken (the MIDI ring was too full) */
     uint32_t rx_held, rx_bad;    /* packets held back (NAK) for room, malformed events ignored */
+    uint8_t ms_alt;              /* MIDIStreaming alternate setting: 1 = UMP (FELUCCA_UMP) */
 } usb;
 
 #if FELUCCA_OTA
@@ -170,13 +183,23 @@ static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
     }
 }
 
+#if FELUCCA_UMP
+static uint8_t usb_ump_on = 1;   /* present alt 1 (UMP); 0 before usb_start: USB-MIDI 1.0 only (the USB rescue) */
+static void sysex_byte(uint8_t b);
+static void midi_in_msg(uint32_t pkt);
+#define UMP_M1_IN(pkt) midi_in_msg(pkt)
+#define UMP_SYSEX_IN(b) sysex_byte((uint8_t)(b))
+#include "usb_ump.h"
+#endif
+
 /* ------------------------------------------------------- descriptors --- */
 /* interfaces: 0 audio control, 1 MIDI streaming, 2 audio streaming (FELUCCA_UAC), then CDC's two.
- * bcdDevice: 3.00 MIDI, +0.01 CDC, +0.10 the audio input, +0.20 more with 48 kHz (2.5) (hosts cache descriptors
- * per version) */
+ * bcdDevice: 3.00 MIDI, +0.01 CDC, +0.10 the audio input, +0.20 more with 48 kHz (2.5), +0.04 USB-MIDI 2.0 when
+ * alt 1 is presented (hosts cache descriptors per version) */
 #define CDC_IF (2 + FELUCCA_UAC)
 #define UAC_AS_IF 2u
-#define CFG_LEN (101 + 74 * FELUCCA_CDC + 74 * FELUCCA_UAC + 3 * FELUCCA_UAC_48K)
+#define UMP_ALT1_LEN 40u                                /* interface 1, alt 1: the UMP setting (FELUCCA_UMP) */
+#define CFG_LEN (101 + 74 * FELUCCA_CDC + 74 * FELUCCA_UAC + 3 * FELUCCA_UAC_48K + UMP_ALT1_LEN * FELUCCA_UMP)
 #define USB_NIF (2 + FELUCCA_UAC + 2 * FELUCCA_CDC)
 #if FELUCCA_CDC
 static const uint8_t DEV_DESC[18] = {18, 1, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, 0x09, 0x12, 0x01, 0x00,
@@ -212,6 +235,14 @@ static const uint8_t CFG_DESC[] = {
     5, 0x25, 1, 1, 1,
     9, 5, 0x81, 2, 64, 0, 0, 0, 0,
     5, 0x25, 1, 1, 3,
+#if FELUCCA_UMP
+    9, 4, 1, 1, 2, 1, 3, 0, 0,                          /* IF1 alt 1: USB MIDI 2.0, the same EP1 pair */
+    7, 0x24, 1, 0x00, 0x02, 7, 0,                       /* MS header 2.0 (wTotalLength: the header only) */
+    7, 5, 0x01, 2, 64, 0, 0,                            /* EP1 OUT bulk */
+    5, 0x25, 0x02, 1, 1,                                /* MS general 2.0: Group Terminal Block 1 */
+    7, 5, 0x81, 2, 64, 0, 0,                            /* EP1 IN bulk */
+    5, 0x25, 0x02, 1, 1,
+#endif
 #if FELUCCA_UAC
     9, 4, UAC_AS_IF, 0, 0, 1, 2, 0, 0,                  /* IF2 audio streaming, alt 0: no bandwidth */
     9, 4, UAC_AS_IF, 1, 1, 1, 2, 0, 0,                  /* alt 1: the stream */
@@ -266,6 +297,35 @@ static int usb_cdc_now(void) { return usb_cdc_on; }   /* (the menu: what this st
 #else
 static int usb_cdc_now(void) { return 0; }
 #endif
+#if FELUCCA_UMP
+/* usb_ump_on: bcdDevice + 0.04, so a host that knew this device without alt 1 reads it anew. Off (the USB rescue):
+ * the descriptors exactly as a build without FELUCCA_UMP has them (alt 1 cut out, the version as it was) */
+static uint8_t dev_ump[18], cfg_m1[CFG_LEN - UMP_ALT1_LEN];
+static const uint8_t *dev_ump_get(void)
+{
+    memcpy(dev_ump, DEV_DESC, sizeof dev_ump);
+    dev_ump[12] = (uint8_t)(dev_ump[12] + 0x04u);
+    return dev_ump;
+}
+static const uint8_t *cfg_m1_get(void)
+{
+    uint32_t i = 0, o = 0, l;
+    while (i < sizeof CFG_DESC && (l = CFG_DESC[i]) != 0u) {
+        if (CFG_DESC[i + 1] == 4u && CFG_DESC[i + 2] == 1u && CFG_DESC[i + 3] == 1u) {
+            i += UMP_ALT1_LEN;                          /* interface 1, alt 1 and its endpoints */
+            continue;
+        }
+        if (o + l > sizeof cfg_m1)
+            break;
+        memcpy(cfg_m1 + o, CFG_DESC + i, l);
+        o += l;
+        i += l;
+    }
+    cfg_m1[2] = (uint8_t)((CFG_LEN - UMP_ALT1_LEN) & 0xFFu);
+    cfg_m1[3] = (uint8_t)((CFG_LEN - UMP_ALT1_LEN) >> 8);
+    return cfg_m1;
+}
+#endif
 static const uint8_t STR0[4] = {4, 3, 0x09, 0x04};
 static const uint8_t STR1[] = {42, 3, 'H', 0, 0xFC, 0, 'g', 0, 'e', 0, 'l', 0, 't', 0, 'o', 0, 'n', 0, ' ', 0, 'I', 0,
                                'n', 0, 's', 0, 't', 0, 'r', 0, 'u', 0, 'm', 0, 'e', 0, 'n', 0, 't', 0, 's', 0};
@@ -286,6 +346,10 @@ static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
         if (!usb_cdc_on)
             *d = DEV_DESC_PLAIN;
 #endif
+#if FELUCCA_UMP
+        if (usb_ump_on)
+            *d = dev_ump_get();
+#endif
         return 1;
     case 2:
         *d = CFG_DESC;
@@ -294,6 +358,12 @@ static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
         if (!usb_cdc_on) {
             *d = cfg_plain_get();
             *l = CFG_PLAIN_LEN;
+        }
+#endif
+#if FELUCCA_UMP
+        if (!usb_ump_on) {
+            *d = cfg_m1_get();
+            *l = CFG_LEN - UMP_ALT1_LEN;
         }
 #endif
         return 1;
@@ -437,6 +507,20 @@ static void ep1_config(void)
 #endif
 }
 
+/* Data toggle back to DATA0 (SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT)) as ep1_config does it: ClrDataTog only
+ * together with FlushFIFO (the SDK's usb_g_ep_config). ClrDataTog alone stays set in the CSR, and every later
+ * read-modify-write (TxPktRdy, RxPktRdy) writes it again: each IN packet then leaves as DATA0, the host takes the
+ * first and drops the rest as repeats, and every other OUT packet is dropped here. Whatever waited goes (it was
+ * meant for the old setting). */
+static void ep_toggle_reset(uint32_t addr)
+{
+    sie_wr(S_INDEX, addr & 0x0Fu);
+    if (addr & 0x80u)
+        sie_wr(S_TXCSR1, 0x48);
+    else
+        sie_wr(S_RXCSR1, 0x90);
+}
+
 static void e0_chunk(void)
 {
     uint32_t n = usb.e0_left > 64u ? 64u : usb.e0_left, i;
@@ -561,6 +645,10 @@ static void ep0_service(void)
             uac_stream(0);
         uac_rate_set(UAC_RATE);                         /* a new configuration starts at 44.1 */
 #endif
+#if FELUCCA_UMP
+        usb.ms_alt = 0;                                 /* every interface starts at alt 0 */
+        ump_reset();
+#endif
         goto ack;
     case 0x8008:
         e0_send(&usb.config, 1, wlength);
@@ -578,6 +666,18 @@ static void ep0_service(void)
             goto ack;
         }
 #endif
+#if FELUCCA_UMP
+        if (usb_ump_on && s[4] == 1u && wvalue <= 1u && usb.config) {
+            /* MIDIStreaming, alt 0 (USB-MIDI 1.0) or 1 (UMP): the same EP1 pair, so only the format changes;
+             * SET_INTERFACE resets the endpoints' data toggles on the host, so here too. Nothing half done carries
+             * over (the rings hold USB-MIDI 1.0 packets either way: they stay) */
+            usb.ms_alt = (uint8_t)wvalue;
+            ump_reset();
+            ep_toggle_reset(0x81u);
+            ep_toggle_reset(0x01u);
+            goto ack;
+        }
+#endif
         if (wvalue == 0)
             goto ack;
         goto stall;
@@ -590,8 +690,24 @@ static void ep0_service(void)
             return;
         }
 #endif
+#if FELUCCA_UMP
+        if (s[4] == 1u) {
+            static uint8_t ms_alt;
+            ms_alt = usb.ms_alt;
+            e0_send(&ms_alt, 1, wlength);
+            return;
+        }
+#endif
         e0_send(zero2, 1, wlength);
         return;
+#if FELUCCA_UMP
+    case 0x8106:                                        /* GET_DESCRIPTOR, interface: the Group Terminal Blocks */
+        if (usb_ump_on && s[4] == 1u && wvalue == 0x2601u) {
+            e0_send(UMP_GTB_DESC, sizeof UMP_GTB_DESC, wlength);
+            return;
+        }
+        goto stall;
+#endif
     case 0x0201: {                                      /* CLEAR_FEATURE(ENDPOINT_HALT): data toggle reset */
 #if FELUCCA_CDC
         uint32_t ep = s[4] & 0x0Fu, last = usb_cdc_on ? 3u : 1u;   /* (USB SERIAL OFF: EP2 / EP3 are not described) */
@@ -604,13 +720,8 @@ static void ep0_service(void)
 #endif
         if (wvalue != 0 || ep > last)
             goto stall;                                 /* not an endpoint we have */
-        if (ep) {                                       /* (EP0 has no halt to clear) */
-            sie_wr(S_INDEX, ep);
-            if (s[4] & 0x80u)
-                sie_wr(S_TXCSR1, 0x40);
-            else
-                sie_wr(S_RXCSR1, 0x80);
-        }
+        if (ep)                                         /* (EP0 has no halt to clear) */
+            ep_toggle_reset(s[4]);
         goto ack;
     }
 #if FELUCCA_CDC
@@ -730,6 +841,7 @@ static void sysex_byte(uint8_t b)
 /* one USB-MIDI event packet: SysEx bytes to sysex_byte, channel voice messages and the clock /
  * transport realtime ones to the MIDI ring; a malformed packet (status not matching its CIN, a data
  * byte with bit 7) is ignored (after Felucca 1.0) */
+static void midi_in_msg(uint32_t pkt);
 static void midi_in_event(uint32_t pkt)
 {
     uint32_t cin = pkt & 15u, st = (pkt >> 8) & 0xFFu;
@@ -745,6 +857,14 @@ static void midi_in_event(uint32_t pkt)
         sx_collect = 0;
 #endif
     }
+    midi_in_msg(pkt);
+}
+
+/* a channel voice message, the clock or transport to the MIDI ring (USB-MIDI 1.0 packets; UMP comes here through
+ * usb_ump.h, where a message between the packets of a SysEx does not end it) */
+static void midi_in_msg(uint32_t pkt)
+{
+    uint32_t cin = pkt & 15u, st = (pkt >> 8) & 0xFFu;
     if (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu)) {   /* clock, transport */
 #ifdef MIDI_RT_HOOK
         MIDI_RT_HOOK(st);                              /* (the app takes the timing here, the queue only tells it) */
@@ -778,6 +898,15 @@ static void midi_in_event(uint32_t pkt)
 static int ep1_take(const uint8_t *b, uint32_t n)
 {
     uint32_t i;
+#if FELUCCA_UMP
+    if (usb.ms_alt) {                                   /* UMP words, little-endian; a MIDI 2.0 RPN gives 4 events */
+        if (MQ - (mi_w - mi_r) < UMP_RX_EVENTS_MAX + 8u)
+            return 0;
+        for (i = 0; i + 3u < n; i += 4u)
+            ump_rx_word((uint32_t)b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 | (uint32_t)b[i + 3] << 24);
+        return 1;
+    }
+#endif
 #ifndef FELUCCA_LOADER
     if (MQ - (mi_w - mi_r) < EP1_ROOM)
         return 0;
@@ -874,9 +1003,77 @@ static void ota_frame_done(void)
 }
 #endif
 
+#if FELUCCA_UMP
+/* EP1 IN with alt 1: the stream answers first, then SysEx (never split by notes, as at alt 0), then the MIDI ring;
+ * each USB-MIDI 1.0 packet becomes UMP here (usb_ump.h), only when the words it may give still fit */
+static void ep1_put(uint32_t *n, const uint32_t *w, uint32_t k)
+{
+    uint32_t i;
+    for (i = 0; i < k; i++, *n += 4u) {
+        ep1tx[*n] = (uint8_t)w[i];
+        ep1tx[*n + 1] = (uint8_t)(w[i] >> 8);
+        ep1tx[*n + 2] = (uint8_t)(w[i] >> 16);
+        ep1tx[*n + 3] = (uint8_t)(w[i] >> 24);
+    }
+}
+
+static void ep1_tx_ump(void)
+{
+    uint32_t csr, n = 0, w[4], pkt;
+#if FELUCCA_OTA
+    if (mo_w == mo_r && so_w == so_r && ump_sq_w == ump_sq_r)
+        return;
+#else
+    if (mo_w == mo_r && ump_sq_w == ump_sq_r)
+        return;
+#endif
+    sie_wr(S_INDEX, 1);
+    csr = sie_rd(S_TXCSR1);
+    if (csr & 0x01u)
+        return;                                         /* previous packet still pending */
+    if (csr & 0x80u)
+        sie_wr(S_TXCSR1, csr & ~0x80u);
+    while (ump_sq_r != ump_sq_w && n + 16u <= 64u) {    /* (whole 4-word messages) */
+        w[0] = ump_sq[ump_sq_r++ % UMP_SQ];
+        w[1] = ump_sq[ump_sq_r++ % UMP_SQ];
+        w[2] = ump_sq[ump_sq_r++ % UMP_SQ];
+        w[3] = ump_sq[ump_sq_r++ % UMP_SQ];
+        ep1_put(&n, w, 4);
+    }
+#if FELUCCA_OTA
+    while (so_r != so_w && n + 4u * ump_m1_words(sx_out_q[so_r % SXQ]) <= 64u) {
+        ep1_put(&n, w, ump_from_m1(sx_out_q[so_r % SXQ], w));
+        so_r++;
+    }
+    while (!sx_busy && so_r == so_w && mo_r != mo_w) {
+#else
+    while (mo_r != mo_w) {
+#endif
+        RING_PUBLISH();                                 /* the audio ISR (producer) can preempt us: */
+        pkt = midi_out_q[mo_r % MQ];                    /* slot read strictly between the index checks */
+        if (n + 4u * ump_m1_words(pkt) > 64u)
+            break;
+        ep1_put(&n, w, ump_from_m1(pkt, w));
+        RING_PUBLISH();
+        mo_r++;
+    }
+    if (!n)
+        return;                                         /* (SysEx bytes may wait in usb_ump.h for the next) */
+    fm1_usb_ep_send(1, ep1tx, n);
+    sie_wr(S_TXCSR1, sie_rd(S_TXCSR1) | 0x01u);
+    usb.tx_pkts++;
+}
+#endif
+
 static void ep1_tx(void)
 {
     uint32_t csr, n = 0;
+#if FELUCCA_UMP
+    if (usb.ms_alt) {
+        ep1_tx_ump();
+        return;
+    }
+#endif
 #if FELUCCA_OTA
     if (mo_w == mo_r && so_w == so_r)
         return;
@@ -1235,6 +1432,10 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
         usb.e0_tx = 0;
         usb.has_pend_addr = 0;
         usb.rx_pend = 0;
+#if FELUCCA_UMP
+        usb.ms_alt = 0;
+        ump_reset();
+#endif
 #if FELUCCA_CDC
         cdc.dtr = 0;
         cdc.e0_rx = 0;

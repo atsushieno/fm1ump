@@ -50,7 +50,7 @@ A fault shows a red screen with three numbers: the vector, the **PC** (where it 
 address. Look the PC up in `build/dinghy.dis` (the disassembly the build writes). Then it restarts.
 
 If it crashes during boot, twice, the FM-1 starts in the USB rescue by itself, where the updater still works:
-install a fixed build. You can always force the rescue: hold **OCT-** while switching on.
+install a fixed build. You can always force the rescue: hold **OCT-** while switching on, or press it within 2 seconds of switching on.
 
 If even that is gone (the app is broken before it gets to its boot guard), the FM-1's own boot ROM still
 updates over USB: [FM-1-transporter](https://github.com/kurogedelic/FM-1-transporter) gets it back.

@@ -27,6 +27,20 @@ run "MIDI clock sync: locked to a master for 5 minutes, no drift (kit_clock.h)" 
 $CC -Ifirmware/hal -Ifirmware/src -o "$OUT/backup_test" tests/backup_test.c
 run "backup over SysEx: HELLO, READ, ERASE, WRITE, DONE, the region guard (kit_backup.h)" "$OUT/backup_test"
 
+$CC -Ifirmware/src -o "$OUT/ump_test" tests/ump_test.c
+run "USB-MIDI 2.0 (usb_ump.h): UMP in and out, SysEx7, MIDI 2.0 -> 1.0, endpoint and function block discovery" "$OUT/ump_test"
+for uac in 1 0; do
+    for u in 1 0; do
+        $CC -Wno-int-to-pointer-cast -DFELUCCA_UAC=$uac -DFELUCCA_UMP=$u -Ifirmware/src -Ifirmware/hal \
+            -o "$OUT/usb_desc_test_${uac}_$u" tests/usb_desc_test.c
+    done
+    run "USB descriptors (UAC $uac): alt 1 (UMP) where USB MIDI 2.0 wants it, lengths add up" "$OUT/usb_desc_test_${uac}_1" check
+    "$OUT/usb_desc_test_${uac}_1" dump m1 > "$OUT/usb_desc_m1_$uac.txt"
+    "$OUT/usb_desc_test_${uac}_0" dump > "$OUT/usb_desc_old_$uac.txt"
+    run "USB descriptors (UAC $uac): the USB rescue presents what a build without FELUCCA_UMP does, byte for byte" \
+        cmp "$OUT/usb_desc_m1_$uac.txt" "$OUT/usb_desc_old_$uac.txt"
+done
+
 $CC -DBOARD_SMK37=1 -Ifirmware/hal -o "$OUT/smk_flash_test" tests/smk_flash_test.c
 run "SMK-37 flash map: settings, blobs, owner tag, slots in the store; never the head, BTIF/USRTRIM, USR, key_mac" "$OUT/smk_flash_test"
 $CC -o "$OUT/smk_wheel_test" tests/smk_wheel_test.c

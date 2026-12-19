@@ -81,7 +81,8 @@ Buttons (ids 0..13):
 | 3 | `BTN_SEL` | 8 | `BTN_HOME` | 13 | `BTN_REC` |
 | 4 | `BTN_ENV` | 9 | `BTN_SAVE` | | |
 
-`BTN_OCT_DOWN` held at power-on is the USB rescue; your app sees it like any button otherwise.
+`BTN_OCT_DOWN` held at power-on, or pressed alone in the first 2 s, is the USB rescue (the platform reboots into it before
+your app sees the press); your app sees it like any button otherwise.
 
 Encoders: `ENC_SELECT` (0), `ENC_ALGORITHM` (1), `ENC_KNOB1` .. `ENC_KNOB4` (2..5), `ENC_PRESETS` (6).
 
@@ -187,6 +188,23 @@ they arrive (the USB and TRS poll in TIMER5), not when your main loop gets round
 move a beat. [kit_clock.h](#the-kit) does the rest; take it rather than measuring `0xF8` yourself.
 `midi_send(0xF8, 0, 0)` sends a clock, if your firmware is the master. The SMK-37 has no TRS MIDI IN (its pin is a
 key-matrix row there): `midi_get` returns only 1 on it.
+
+**USB-MIDI 2.0.** The USB MIDI interface has two alternate settings: USB-MIDI 1.0 (alt 0) and UMP (alt 1, USB MIDI
+2.0). A host that knows MIDI 2.0 (macOS 14 and later, Windows with Windows MIDI Services, Linux 6.5 and later,
+Android 13 and later) takes UMP; any other host goes on with MIDI 1.0. Nothing changes for the app: `midi_get` and
+`midi_send` work the same either way, SysEx (the updater, the backup, the mirror, VIBE LINK) too. With UMP the FM-1 is
+one endpoint with one function block, both named `APP_NAME` (or `UMP_NAME`), on group 1, speaking the MIDI 2.0
+protocol: what `midi_send` sends goes out as MIDI 2.0 channel voice (MT 4, the values upscaled by the default
+translation: velocity 100 -> 0xC924), and MIDI 2.0 channel voice coming in arrives translated to MIDI 1.0 (MIDI 1.0
+channel voice in UMP arrives too), messages on any group arrive. `#define FELUCCA_UMP 0` before the `platform.c` include for USB-MIDI 1.0 only. The USB
+rescue and the update loader stay USB-MIDI 1.0. The formats: `firmware/src/usb_ump.h`.
+
+macOS keeps one record per USB id, whatever the port: if the FM-1 ran another firmware with the same id (the
+pid.codes test id 1209:0001, which many FM-1 firmwares use) before, CoreMIDI may go on treating it as USB-MIDI 1.0
+(an old name, no "MIDI 2.0" endpoint) while the FM-1 speaks UMP, and nothing arrives either way; or keep the protocol
+of an older Dinghy (its endpoints showing MIDI 1.0). Unplug the FM-1,
+remove that device in Audio MIDI Setup (Window > Show MIDI Studio), plug it in again: it comes back as `Felucca`
+with a `MIDI 2.0` endpoint and one per Group Terminal Block.
 
 ## Storage: settings, blobs, slots
 

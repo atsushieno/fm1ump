@@ -3,7 +3,7 @@
  * SLOOP / Felucca / sloopDX / OberVave and wired up here. You should not need to touch this file.
  *
  *   boot + boot guard   a firmware that crashes at boot falls back to the USB rescue, then to the ROM
- *   USB rescue          OCT- held at power-on: no audio, only the updater (the web installer still works)
+ *   USB rescue          OCT- held at power-on, or pressed in the first 2 s: no audio, only the updater (the web installer still works)
  *   updater             the M-UPGRADE SysEx path: the web installer / the hub can always reach the FM-1
  *   MIDI                USB in and out, the FM-1's TRS jack in (midi_get: 1 USB, 2 TRS; midi_send); clock and
  *                       transport (F8 FA FB FC) reach the app too
@@ -93,6 +93,8 @@ static void fm1_led_key_glow(uint32_t id, int on)   /* as fm1_led_key, the dim l
 
 bootguard_t bootguard __attribute__((section(".noinit")));
 static volatile uint32_t fm1_ms;                /* milliseconds since power-on (TIMER5) */
+#define RESCUE_WINDOW_MS 2000u                  /* OCT- this long after the key scan starts: the USB rescue */
+static uint32_t rescue_from;                    /* fm1_ms then (TIMER4 time: fm1_ms counts from its start) */
 
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #include "libc.c"
@@ -109,6 +111,12 @@ static volatile uint32_t fm1_ms;                /* milliseconds since power-on (
 #define FELUCCA_CDC 0
 #ifndef FELUCCA_UAC
 #define FELUCCA_UAC 1                           /* USB audio to the computer (0: MIDI only, as zp12) */
+#endif
+#ifndef FELUCCA_UMP
+#define FELUCCA_UMP 1                           /* USB-MIDI 2.0: UMP for a host that takes it, MIDI 1.0 for the rest */
+#endif
+#ifndef UMP_NAME
+#define UMP_NAME APP_NAME                       /* the endpoint and its function block, as a MIDI 2.0 host lists them */
 #endif
 #define FELUCCA_UART (!BOARD_SMK37)             /* the FM-1's TRS MIDI IN (SMK-37: none, PH8 is a key-matrix row) */
 #if BOARD_SMK37 && FELUCCA_UART
@@ -317,6 +325,13 @@ void fm1_timer5_irq(void)
     uint32_t t0 = fm1_ticks(), usb_due = sub % 5u == 0u;
     fm1_timer5_ack();
     fm1_input_tick();
+    /* The USB rescue, also OCT- (alone) in the first RESCUE_WINDOW_MS of the running firmware: on an FM-1 the
+     * boot scan never saw a key held through power-on (2026-12; the same scan read it in the emulator). Here,
+     * in the tick that debounced the press, before the application sees it; a warm reset into BOOT_RECOVERY. */
+    if (fm1_ms - rescue_from < RESCUE_WINDOW_MS && bootguard.pending == 1u && bootguard_manual(fm1_in.buttons)) {
+        bootguard.failed = 1u;                  /* bootguard_begin: failed 2, pending 2 = BOOT_RECOVERY */
+        fm1_reboot();
+    }
     acc += t0 - last;
     last = t0;
     while (acc >= 1000u * FM1_TICKS_PER_US) {
@@ -485,6 +500,7 @@ void fm1_cstart(void)
 #if FELUCCA_UART
     uart_midi_init();                           /* before TIMER5: PORTH read-modify-write */
 #endif
+    rescue_from = fm1_micros() / 1000u;
     fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
     fm1_irq_enable_all();
