@@ -182,12 +182,34 @@ static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
         mo_w++;
     }
 }
+/* a MIDI 2.0 channel voice message in the same ring, so it keeps its place among the notes: two slots, published
+ * together. The first is MO_UMP (CIN 1, reserved in USB-MIDI 1.0) | the UMP's status, note and index << 8, the second
+ * the 32-bit value. Alt 1 sends it as it is (MT 4), alt 0 what MIDI 1.0 has for it (mo_ump_m1) */
+#define MO_UMP 1u                                       /* (the input ring has them too: midi_in_ump) */
+static void midi_out_ump(uint32_t st, uint32_t note, uint32_t index, uint32_t value)
+{
+    if (usb.config && mo_w - mo_r <= MQ - 2u) {
+        midi_out_q[mo_w % MQ] = MO_UMP | index << 8 | note << 16 | st << 24;
+        midi_out_q[(mo_w + 1u) % MQ] = value;
+        RING_PUBLISH();
+        mo_w += 2u;
+    }
+}
+static uint32_t mo_ump_m1(uint32_t head, uint32_t value)   /* -> a USB-MIDI 1.0 packet, 0: no such message there */
+{
+    uint32_t st = head >> 24;
+    if (st >> 4 != 0xEu)
+        return 0;                                       /* per-note messages */
+    return 0xEu | st << 8 | (value >> 18 & 0x7Fu) << 16 | (value >> 25) << 24;   /* pitch bend: the top 14 bits */
+}
 
 #if FELUCCA_UMP
 static uint8_t usb_ump_on = 1;   /* present alt 1 (UMP); 0 before usb_start: USB-MIDI 1.0 only (the USB rescue) */
 static void sysex_byte(uint8_t b);
 static void midi_in_msg(uint32_t pkt);
+static void midi_in_ump(uint32_t msg, uint32_t value);
 #define UMP_M1_IN(pkt) midi_in_msg(pkt)
+#define UMP_M2_IN(msg, value) midi_in_ump(msg, value)
 #define UMP_SYSEX_IN(b) sysex_byte((uint8_t)(b))
 #include "usb_ump.h"
 #endif
@@ -889,6 +911,20 @@ static void midi_in_msg(uint32_t pkt)
         usb.rx_bad++;
 }
 
+#if FELUCCA_UMP
+/* a MIDI 2.0 message MIDI 1.0 has no form for, to the MIDI ring in its place among the notes: two slots, as
+ * midi_out_ump's (msg: status << 16 | note << 8 | index); midi_get takes both */
+static void midi_in_ump(uint32_t msg, uint32_t value)
+{
+    if (mi_w - mi_r <= MQ - 2u) {
+        midi_in_q[mi_w % MQ] = MO_UMP | msg << 8;
+        midi_in_q[(mi_w + 1u) % MQ] = value;
+        RING_PUBLISH();
+        mi_w += 2u;
+    }
+}
+#endif
+
 /* one EP1 OUT packet (<= 16 events) into the MIDI ring, or 0: fewer than 16 + 8 slots free, so the
  * packet stays (the host is NAKed) and is taken on a later poll: a burst from a DAW never drops a
  * note-off (0.9 dropped what did not fit: hanging notes), and 8 slots stay for the TRS input, which
@@ -1051,9 +1087,16 @@ static void ep1_tx_ump(void)
 #endif
         RING_PUBLISH();                                 /* the audio ISR (producer) can preempt us: */
         pkt = midi_out_q[mo_r % MQ];                    /* slot read strictly between the index checks */
-        if (n + 4u * ump_m1_words(pkt) > 64u)
-            break;
-        ep1_put(&n, w, ump_from_m1(pkt, w));
+        if ((pkt & 15u) != MO_UMP) {
+            if (n + 4u * ump_m1_words(pkt) > 64u)
+                break;
+            ep1_put(&n, w, ump_from_m1(pkt, w));
+        } else {                                        /* midi_out_ump: the message as it is */
+            if (n + 8u > 64u)
+                break;
+            mo_r++;
+            ep1_put(&n, w, ump_m2cv(pkt >> 8, midi_out_q[mo_r % MQ], w));
+        }
         RING_PUBLISH();
         mo_r++;
     }
@@ -1104,6 +1147,15 @@ static void ep1_tx(void)
         uint32_t pkt;
         RING_PUBLISH();                                 /* the audio ISR (producer) can preempt us: */
         pkt = midi_out_q[mo_r % MQ];                    /* slot read strictly between the index checks */
+        if ((pkt & 15u) == MO_UMP) {
+            mo_r++;
+            pkt = mo_ump_m1(pkt, midi_out_q[mo_r % MQ]);
+            if (!pkt) {
+                RING_PUBLISH();
+                mo_r++;
+                continue;
+            }
+        }
         ep1tx[n] = (uint8_t)pkt;
         ep1tx[n + 1] = (uint8_t)(pkt >> 8);
         ep1tx[n + 2] = (uint8_t)(pkt >> 16);

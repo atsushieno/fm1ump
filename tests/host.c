@@ -130,22 +130,26 @@ static int slot_load(uint32_t i, void *p, uint32_t n) { return i < NSLOT ? host_
 static int slot_save(uint32_t i, const void *p, uint32_t n) { return i < NSLOT ? host_save(host_slot[i], SLOT_MAX, p, n, "slot", i) : -1; }
 
 static uint8_t mq[64][4];                       /* status, data 1, data 2, source (1 USB, 2 TRS) */
-static uint32_t mq_w, mq_r;
+static uint32_t mq_w, mq_r, midi_value;
 static int midi_get(uint8_t *st, uint8_t *d1, uint8_t *d2)
 {
     int src;
     if (mq_r == mq_w) return 0;
     *st = mq[mq_r % 64u][0]; *d1 = mq[mq_r % 64u][1]; *d2 = mq[mq_r % 64u][2]; src = mq[mq_r % 64u][3] ? mq[mq_r % 64u][3] : 1;
+    if ((*st & 0xF0u) == 0x60u) { midi_value = (uint32_t)*d2 << 24; *d2 = 0; }   /* per-note pitch bend: its top byte */
     mq_r++;
     return src;
 }
 static void midi_send(uint32_t st, uint32_t d1, uint32_t d2) { printf("%6u ms  MIDI out %02X %u %u\n", fm1_ms, st, d1, d2); }
+static void midi_send_bend(uint32_t ch, uint32_t value) { printf("%6u ms  MIDI out %02X bend %08X\n", fm1_ms, 0xE0u | ch, value); }
+static void midi_send_note_bend(uint32_t ch, uint32_t note, uint32_t value) { printf("%6u ms  MIDI out %02X %u note bend %08X\n", fm1_ms, 0x60u | ch, note, value); }
 
 static void app_audio(int32_t *out, uint32_t n);
 static void app_main(void);
 
 /* the script: at t ms, keys down (bit k = key k, 0 = F3), a button edge, a MIDI message. A script file (the second
- * argument) replaces it, a line each: "T keys MASK" (hex or decimal), "T btn ID", "T midi ST D1 D2" (USB),
+ * argument) replaces it, a line each: "T keys MASK" (hex or decimal), "T btn ID", "T midi ST D1 D2" (USB;
+ * ST 0x6n: a per-note pitch bend, D1 the note, D2 the top byte of its 32 bits, 128 = the center),
  * "T trs ST D1 D2" (the TRS jack), "T clock BPM N" (N MIDI clocks at BPM over USB, from T on), "T enc ID N" (encoder
  * ID turned N detents, + = clockwise), "T btndown ID" / "T btnup ID" (a button held, let go), "T end" */
 typedef struct { uint32_t t, keys; int btn; uint8_t st, d1, d2; int8_t enc, encn; uint8_t smk, sa; uint16_t sb; uint8_t src; } host_ev_t;

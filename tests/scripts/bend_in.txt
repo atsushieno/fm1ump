@@ -1,0 +1,18 @@
+# per-note pitch bend from a MIDI 2.0 host (status 0x60: the note, the top byte of the value, 128 = the center)
+200 midi 0x90 57 100
+200 midi 0x90 64 100
+700 midi 0x60 57 136
+1200 midi 0x80 57 0
+1200 midi 0x80 64 0
+# the host's bend stays with the note number ...
+1500 midi 0x90 57 100
+1900 midi 0x80 57 0
+# ... but our own key (A3) starts in tune, and the host can bend it
+2200 keys 0x10
+2600 midi 0x60 57 120
+3000 keys 0
+# centered again
+3200 midi 0x60 57 128
+3200 midi 0x90 57 100
+3700 midi 0x80 57 0
+4000 end

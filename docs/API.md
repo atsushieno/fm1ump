@@ -170,9 +170,12 @@ with Felucca Salt's fix for the ring). Both land in one queue.
 | --- | --- |
 | `midi_get(&status, &d1, &d2)` | the next message: **1** from USB, **2** from the TRS jack, 0 = none. Call it from the main loop until 0 |
 | `midi_send(status, d1, d2)` | send one message over USB (from the main loop only) |
+| `midi_send_bend(ch, value)` | MIDI 2.0 Pitch Bend, channel 0..15, 32 bits, `0x80000000` = the center. A USB-MIDI 1.0 host gets the top 14 bits |
+| `midi_send_note_bend(ch, note, value)` | MIDI 2.0 Per-Note Pitch Bend, the same 32 bits. Nothing goes to a USB-MIDI 1.0 host: MIDI 1.0 has no such message |
 
 `status` includes the channel: `0x90` note on channel 1, `0x93` channel 4; a note on with velocity 0 is a note off.
-Channel messages come through, and of the system messages the clock and transport ones: `0xF8` clock (24 a quarter
+With a MIDI 2.0 host there is one more: status `0x60` + channel is a Per-Note Pitch Bend, `d1` the note, its 32 bits in
+`midi_value` (read it before the next `midi_get`). Channel messages come through, and of the system messages the clock and transport ones: `0xF8` clock (24 a quarter
 note), `0xFA` start, `0xFB` continue, `0xFC` stop (`d1`, `d2` are 0). SysEx is the platform's (the updater) and does
 not reach the app; other system messages are dropped.
 
@@ -341,12 +344,23 @@ within a few ms, no drift. START and CONTINUE start from the top (no song positi
 
 ### kit_midi.h: the channel and the usual controllers
 
-Define `MIDI_NOTE(on, note, vel)` (and, if you want them, `MIDI_CC(n, v)`, `MIDI_PROGRAM(n)`, `MIDI_PANIC()`), then
+Define `MIDI_NOTE(on, note, vel)` (and, if you want them, `MIDI_NOTE_BEND(note, value)` for MIDI 2.0's per-note pitch bend, `MIDI_CC(n, v)`, `MIDI_PROGRAM(n)`, `MIDI_PANIC()`), then
 call `midi_poll(0)` each pass (and `midi_poll(1)` from `LCD_IDLE`). It filters `midi_ch` (0 OMNI, 1..16), applies the
 sustain pedal (CC 64) to note offs, takes pitch bend (`midi_bend`; `bend_q12()` in the ISR slews it, `BEND_RANGE`
 semitones, default 2), the mod wheel (`midi_mod`), volume (CC 7: `midi_vol`, `midi_vol_q15()`), all notes off (CC 120,
 123). `key_note(on, note, vel)` sends your panel's notes out on `midi_out_ch()` through the same pedal.
 `pitch_q16(s)` turns 1/4096 semitones into a frequency factor (Q16), no float.
+
+### kit_bend.h: KNOB 1-4 as per-note pitch bend and pitch bend
+
+The last three keys pressed sit in a ring, one knob each: from silence the first is KNOB 1's, the second KNOB 2's, the
+third KNOB 3's, a fourth takes KNOB 1 over. Each has a one-byte bend, `0x80` = none, sent as the top byte of the 32-bit
+value; a new note starts at `0x80`, and with no key held the ring and the values start over. KNOB 4 is the channel's
+pitch bend, also one byte, and stays where it is left. A turn across the center stops on it. Call
+`bend_key_note(on, note, vel)` in place of `key_note()`, `bend_knob(slot, detents)` and `pitch_knob(detents)` with the
+encoders' steps, `bend_reset()` when you silence the panel yourself. `NOTE_BEND(note, q12)` is called to bend your own
+synth (1/4096 semitones, `NOTE_BEND_RANGE` semitones at the end, default 48 as MIDI 2.0 has it). A receiver keeps a
+per-note bend after the note off, so a note left bent gets the center sent just before its next note on.
 
 ### kit_mirror.h: FM-1 Mirror
 

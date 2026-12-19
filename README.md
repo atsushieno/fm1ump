@@ -6,6 +6,16 @@ to the host as MIDI 2.0 messages, and receives MIDI too. Hosts without MIDI 2.0 
 It is based on [Dinghy](https://github.com/zvenson/dinghy) 0.6.1, modified since December 2026. Dinghy's own README is
 kept as [README-original.md](README-original.md).
 
+## Knobs
+
+| Knob | Sends |
+| --- | --- |
+| KNOB 1, 2, 3 | Per-Note Pitch Bend for the last three notes you pressed and still hold, one knob each |
+| KNOB 4 | Pitch Bend for the whole channel |
+
+The built-in synth follows both, from the knobs and from the host: up to 48 semitones each way per note, 2 for the channel. Hosts on USB-MIDI 1.0 only get
+KNOB 4, because MIDI 1.0 has no per-note bend. On the GLOBAL page (GLO) the knobs change settings instead.
+
 ## Build and install
 
 Set up the toolchain and the SDK first: see "Set up once" in [README-original.md](README-original.md#2-set-up-once).

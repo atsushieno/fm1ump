@@ -1,0 +1,11 @@
+# KNOB 1-4 (encoders 2..5): per-note pitch bend for the held notes, pitch bend
+200 keys 0x10
+600 enc 2 8
+1200 keys 0x90
+1400 enc 3 -16
+2000 enc 5 32
+2600 enc 5 -32
+3000 keys 0
+3400 keys 0x10
+3800 keys 0
+4000 end

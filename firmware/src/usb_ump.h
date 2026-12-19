@@ -5,10 +5,12 @@
  * selected, what arrives is turned into them and what leaves is turned into UMP, here.
  *
  *   in   ump_rx_word(w)          one UMP word from EP1 OUT (any packet size, a message may span USB packets); it hands
+ *                                UMP_M2_IN(msg, value) a per-note pitch bend as it is (msg as ump_m2cv's),
  *                                UMP_M1_IN(pkt) USB-MIDI 1.0 event packets (cable 0) and UMP_SYSEX_IN(byte) SysEx bytes
  *                                (F0 .. F7) to the includer, and queues the answers to the host's stream discovery
  *   out  ump_from_m1(pkt, w)     one USB-MIDI 1.0 event packet -> 0..4 UMP words (SysEx is packed six bytes a packet,
  *                                so a byte may wait for the next packet); ump_m1_words(pkt) is the most it may write
+ *        ump_m2cv(msg, v, w)     a MIDI 2.0 channel voice message as it is: status << 16 | note << 8 | index, its value
  *        ump_sq_*                the stream answers waiting for EP1 IN, whole messages, 4 words each
  *   ump_reset()                  a bus reset, a configuration, SET_INTERFACE: nothing half done carries over
  *
@@ -143,7 +145,8 @@ static void ump_stream_in(const uint32_t *w)
 /* ------------------------------------------------------------------------- in: UMP -> USB-MIDI 1.0 --- */
 /* MIDI 2.0 channel voice (MT 4) -> MIDI 1.0 (the default translation, M2-104-UM; the mapping as tusb_ump's
  * ump_midi2cv_to_usbmidi1): values to their top 7 / 14 bits, a note on at velocity 0 -> 1, a bank with a program
- * change as CC 0 / 32, RPN / NRPN as CC 101 / 100 or 99 / 98 + 6 / 38; per-note messages have no MIDI 1.0 form */
+ * change as CC 0 / 32, RPN / NRPN as CC 101 / 100 or 99 / 98 + 6 / 38. Per-note messages have no MIDI 1.0 form:
+ * the pitch bend goes on as it is, the others are dropped */
 static void ump_m2cv_in(uint32_t w0, uint32_t w1)
 {
     uint32_t op = (w0 >> 20) & 15u, ch = (w0 >> 16) & 15u, b1 = (w0 >> 8) & 0x7Fu, b2 = w0 & 0x7Fu;
@@ -164,6 +167,9 @@ static void ump_m2cv_in(uint32_t w0, uint32_t w1)
         break;
     case 0xD:
         UMP_CV(0xD0u | ch, hi7, 0u);
+        break;
+    case 0x6:                                           /* per-note pitch bend */
+        UMP_M2_IN((0x60u | ch) << 16 | b1 << 8, w1);
         break;
     case 0xE:
         UMP_CV(0xE0u | ch, v14 & 0x7Fu, v14 >> 7);
@@ -361,6 +367,15 @@ static uint32_t ump_m2cv_out(uint32_t st, uint32_t d1, uint32_t d2, uint32_t *w)
         w[1] = ump_up(d1 | d2 << 7, 14u, 32u);
         break;
     }
+    ump.tx_msgs++;
+    return 2;
+}
+
+/* a MIDI 2.0 channel voice message of our own (MT 4), nothing translated: two words */
+static uint32_t ump_m2cv(uint32_t msg, uint32_t value, uint32_t *w)
+{
+    w[0] = 0x4u << 28 | UMP_GROUP << 24 | (msg & 0xFFFFFFu);
+    w[1] = value;
     ump.tx_msgs++;
     return 2;
 }

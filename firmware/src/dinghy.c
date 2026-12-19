@@ -6,12 +6,14 @@
  *
  *   keys       play sines, 4 voices; the notes go out over USB-MIDI too, on the MIDI channel
  *   OCT- OCT+  the octave (kept in flash)
+ *   KNOB 1-3   the pitch of one held note each (the last three pressed): MIDI 2.0 Per-Note Pitch Bend (kit_bend.h)
+ *   KNOB 4     the pitch of all of them: Pitch Bend, +-2 semitones here
  *   PRESETS    the MIDI channel: OMNI (in: all, out: 1) or 1..16
  *   PLAY       starts / stops the transport (our own tempo; with a MIDI clock coming in, the master leads)
  *   GLO        the GLOBAL page: KNOB 1 MIDI channel, KNOB 2 SYNC AUTO / INTERNAL, KNOB 3 tempo, KNOB 4 the click,
  *              REC tapped = tap tempo, SELECT pressed = VIBE LINK OFF > ON > CONTROL (FM-1); GLO or HOME = back
  *   MASTER     the volume (platform.c); MIDI CC 7 too
- *   MIDI in    notes from USB or the TRS jack, with velocity; pitch bend (+-2), the mod wheel (vibrato), the sustain
+ *   MIDI in    notes from USB or the TRS jack, with velocity; pitch bend (+-2), per-note pitch bend (+-48, MIDI 2.0), the mod wheel (vibrato), the sustain
  *              pedal, all notes off; a MIDI clock (24 a quarter, START / STOP) runs the transport, locked to it
  *   USB        audio into any DAW or phone (16-bit stereo, 44.1 / 48 kHz), FM-1 Mirror, the backup page
  *   SMK-37     the keys with velocity, the outer keys too, the pads (white keys F3..G5, lit while they sound), the
@@ -37,6 +39,8 @@ static struct {
     volatile uint32_t inc;                      /* phase step per frame: f * 2^32 / 44100 (unbent) */
     volatile int32_t gate;                      /* target level, Q15: 0 = released */
     int32_t amp;                                /* the level now: glides to gate, no clicks */
+    volatile int32_t bend;                      /* this note's own bend (KNOB 1-3, MIDI 2.0), 1/4096 semitone */
+    int32_t bend_sm;                            /* ... slewed, in the ISR */
     uint32_t ph, age;
     uint8_t note;
 } voice[NV];
@@ -69,25 +73,33 @@ static void app_tick(uint32_t tick, uint32_t ofs)
 static void play(uint32_t note, uint32_t vel);
 static void stop(uint32_t note);
 static void all_off(void);
+static void note_bend(uint32_t note, int32_t q12);
+static void note_bend_in(uint32_t note, uint32_t value);
 #define MIDI_NOTE(on, note, vel) ((on) ? play(note, vel) : stop(note))
 #define MIDI_PANIC() all_off()
+#define MIDI_NOTE_BEND(note, value) note_bend_in(note, value)
 #include "kit_midi.h"
+#define NOTE_BEND(note, q12) note_bend(note, q12)
+#include "kit_bend.h"                           /* KNOB 1-4: per-note pitch bend, pitch bend */
 
 static void app_audio(int32_t *out, uint32_t n)
 {
-    uint32_t v, i, scale;
+    uint32_t v, i;
     int32_t pitch, vol;
     clock_audio(n);                             /* the transport first: its ticks for this block */
     pitch = bend_q12() + wheel_q12;
     vib_ph += 137130000u;                       /* the mod wheel's vibrato: 5.5 Hz (2^32 * 5.5 * 256 / 44100 a block) */
     pitch += (sine(vib_ph) * (int32_t)midi_mod) >> 11;   /* up to +-1/2 semitone (32767 * 127 >> 11 = 2031) */
-    scale = pitch_q16(pitch);
     vol = midi_vol_q15();
     for (v = 0; v < NV; v++) {
-        uint32_t ph = voice[v].ph, step = (uint32_t)(((uint64_t)voice[v].inc * scale) >> 16);   /* (int64 multiply: fine) */
-        int32_t amp = voice[v].amp, g = voice[v].gate;
+        uint32_t ph = voice[v].ph, step;
+        int32_t amp = voice[v].amp, g = voice[v].gate, d = voice[v].bend - voice[v].bend_sm;
+        uint64_t s64;
         if (!amp && !g)
             continue;                           /* silent: costs nothing */
+        voice[v].bend_sm = d > -8 && d < 8 ? voice[v].bend : voice[v].bend_sm + (d >> 1);   /* glides ~10 ms, as bend_q12 */
+        s64 = ((uint64_t)voice[v].inc * pitch_q16(pitch + voice[v].bend_sm)) >> 16;   /* (int64 multiply: fine) */
+        step = s64 > 0x78000000u ? 0x78000000u : (uint32_t)s64;   /* (a high note bent up 4 octaves: 20.7 kHz at most) */
         for (i = 0; i < n; i++) {
             int32_t s;
             if (amp < g) { amp += 48; if (amp > g) amp = g; }        /* attack ~5 ms */
@@ -116,6 +128,7 @@ static const uint32_t INC_C9[12] = {            /* MIDI 120..131 (C9..B9); lower
     815363807u, 863847862u, 915214929u, 969636441u, 1027294024u, 1088380105u,
     1153098554u, 1221665363u, 1294309365u, 1371273005u, 1452813141u, 1539201906u};
 static uint32_t ages, last_note = 255;
+static int32_t bend_in[128];                    /* the host's bend of each note number: it stays for its next notes */
 
 static void play(uint32_t note, uint32_t vel)
 {
@@ -128,6 +141,7 @@ static void play(uint32_t note, uint32_t vel)
     }
     voice[pick].note = (uint8_t)note;
     voice[pick].age = ++ages;
+    voice[pick].bend = voice[pick].bend_sm = midi_note_src == 1u ? bend_in[note] : 0;   /* (our own keys start in tune) */
     voice[pick].inc = INC_C9[note % 12u] >> (10u - note / 12u);
     voice[pick].gate = (int32_t)(vel * 90u);    /* 127 -> 11430: four voices stay under full scale */
     last_note = note;
@@ -138,6 +152,19 @@ static void stop(uint32_t note)
     for (v = 0; v < NV; v++)
         if (voice[v].note == note)
             voice[v].gate = 0;
+}
+static void note_bend(uint32_t note, int32_t q12)
+{
+    uint32_t v;
+    for (v = 0; v < NV; v++)
+        if (voice[v].note == note && voice[v].gate)
+            voice[v].bend = q12;
+}
+static void note_bend_in(uint32_t note, uint32_t value)   /* from the host: 32 bits -> +-NOTE_BEND_RANGE semitones */
+{
+    int32_t q12 = ((int32_t)(value ^ 0x80000000u) >> 16) * NOTE_BEND_RANGE / 8;   /* (32768 -> RANGE * 4096) */
+    bend_in[note & 127u] = q12;
+    note_bend(note, q12);                       /* what sounds now follows, whoever started it */
 }
 static void all_off(void)
 {
@@ -342,21 +369,21 @@ static void app_main(void)
 #else
             uint32_t vel = 100;
 #endif
-            if (down >> k & 1u) { held[k] = (uint8_t)(base + k); key_note(1, held[k], vel); }
-            if (up >> k & 1u) key_note(0, held[k], 0);
+            if (down >> k & 1u) { held[k] = (uint8_t)(base + k); bend_key_note(1, held[k], vel); }
+            if (up >> k & 1u) bend_key_note(0, held[k], 0);
         }
 #if BOARD_SMK37
         while ((e = smk_extkey_take()) >= 0) {  /* the keys left and right of the FM-1's 27: key << 8 | velocity */
             uint32_t key = (uint32_t)e >> 8, vel = (uint32_t)e & 0x7Fu;
             if (key >= FM1_NKEY) continue;
-            if (vel) { ext_note[key] = (uint8_t)(base + key - SMK_KEY_F3); key_note(1, ext_note[key], vel); }
-            else if (ext_note[key]) { key_note(0, ext_note[key], 0); ext_note[key] = 0; }
+            if (vel) { ext_note[key] = (uint8_t)(base + key - SMK_KEY_F3); bend_key_note(1, ext_note[key], vel); }
+            else if (ext_note[key]) { bend_key_note(0, ext_note[key], 0); ext_note[key] = 0; }
         }
         while ((e = smk_pad_take()) >= 0) {     /* a pad: hardware pad << 8 | velocity (0 = let go) */
             uint32_t pad = ((uint32_t)e >> 8) & 15u, vel = (uint32_t)e & 0x7Fu;
             uint32_t w = pad < 8u ? pad + 8u : pad - 8u;   /* bottom row = white keys 1-8, top row 9-16 */
-            if (vel) { pad_note[pad] = (uint8_t)(base + WHITE[w]); key_note(1, pad_note[pad], vel); }
-            else if (pad_note[pad]) { key_note(0, pad_note[pad], 0); pad_note[pad] = 0; }
+            if (vel) { pad_note[pad] = (uint8_t)(base + WHITE[w]); bend_key_note(1, pad_note[pad], vel); }
+            else if (pad_note[pad]) { bend_key_note(0, pad_note[pad], 0); pad_note[pad] = 0; }
         }
         wheel_q12 = smk_pw_bend(&wheel, fm1_in.wheel[0], fm1_ms);   /* 1/4096 semitone */
 #endif
@@ -384,7 +411,11 @@ static void app_main(void)
             if (b & (1u << BTN_REC)) { clock_tap(); set.tempo = (uint8_t)clk_tempo; chg = 1; }
             if (b & (1u << BTN_SEL)) { link_set(link_mode + 1u); set.link = link_mode; chg = 1; }
             if (chg) { dirty = 1; t_change = fm1_ms; page_drawn = ~0u; }
-            if (link_mode == 2u) { all_off(); continue; }
+            if (link_mode == 2u) { all_off(); bend_reset(); continue; }
+        } else {                                /* the keyboard: the knobs bend (kit_bend.h) */
+            for (k = 0; k < BEND_NOTES; k++)
+                if ((e = link_enc_take(ENC_KNOB1 + k)) != 0) bend_knob(k, e);
+            if ((e = link_enc_take(ENC_KNOB4)) != 0) pitch_knob(e);
         }
         midi_ch = set.ch;
 

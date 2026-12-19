@@ -299,6 +299,7 @@ static void smk_trim_read(void)
 #endif
 
 /* ---- MIDI: USB and the TRS jack share one ring of 4-byte USB-MIDI packets (USB cable 0, the jack cable 1) */
+static uint32_t midi_value;                     /* the 32 bits of the message midi_get just gave, status 0x6n only */
 static int midi_get(uint8_t *st, uint8_t *d1, uint8_t *d2)   /* 1 (USB) or 2 (TRS): a message; 0: none */
 {
     uint32_t pk;
@@ -306,6 +307,14 @@ static int midi_get(uint8_t *st, uint8_t *d1, uint8_t *d2)   /* 1 (USB) or 2 (TR
         return 0;
     pk = midi_in_q[mi_r % MQ];
     mi_r++;
+    if ((pk & 15u) == MO_UMP) {                 /* per-note pitch bend (MIDI 2.0): 0x6n, the note, midi_value */
+        *st = (uint8_t)(pk >> 24);
+        *d1 = (uint8_t)(pk >> 16);
+        *d2 = 0;
+        midi_value = midi_in_q[mi_r % MQ];
+        mi_r++;
+        return 1;
+    }
     *st = (uint8_t)(pk >> 8);
     *d1 = (uint8_t)(pk >> 16);
     *d2 = (uint8_t)(pk >> 24);
@@ -315,6 +324,10 @@ static void midi_send(uint32_t st, uint32_t d1, uint32_t d2)   /* USB out, from 
 {
     midi_out_event((st >> 4) | st << 8 | (d1 & 0x7Fu) << 16 | (d2 & 0x7Fu) << 24);
 }
+/* MIDI 2.0's bends, 32 bits, 0x80000000 = the center; from the main loop only, in order with midi_send. To a USB-MIDI
+ * 1.0 host the pitch bend goes out with its top 14 bits, the per-note one not at all (MIDI 1.0 has none) */
+static void midi_send_bend(uint32_t ch, uint32_t value) { midi_out_ump(0xE0u | (ch & 15u), 0, 0, value); }
+static void midi_send_note_bend(uint32_t ch, uint32_t note, uint32_t value) { midi_out_ump(0x60u | (ch & 15u), note & 0x7Fu, 0, value); }
 
 /* ---- the timer: 10 kHz key scan, milliseconds, USB at 2 kHz. It outranks the audio ISR; nested in a
  * render it only scans, counts and feeds the USB audio stream (as sloopDX main.c) */

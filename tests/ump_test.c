@@ -10,6 +10,8 @@ static uint32_t m1[64], m1n;                 /* what usb.c would get */
 static uint8_t sx[256];
 static uint32_t sxn;
 #define UMP_M1_IN(p) (m1[m1n++ % 64u] = (p))
+static uint32_t m2[8], m2n;                  /* the MIDI 2.0 messages handed on as they are */
+#define UMP_M2_IN(msg, value) (m2[m2n++ % 8u] = (msg), m2[m2n++ % 8u] = (value))
 #define UMP_SYSEX_IN(b) (sx[sxn++ % 256u] = (uint8_t)(b))
 #define UMP_NAME "DINGHY TEST NAME 2"        /* 18 bytes: two UMPs for each name */
 #include "usb_ump.h"
@@ -22,7 +24,7 @@ static void check(const char *what, int ok)
 }
 static void clear(void)
 {
-    m1n = sxn = 0;
+    m1n = m2n = sxn = 0;
     ump_reset();
     ump_sq_r = ump_sq_w = 0;
 }
@@ -143,7 +145,12 @@ int main(void)
     w[0] = 0x40003C00u;                       /* per-note controller: no MIDI 1.0 form */
     w[1] = 0x12345678u;
     in(w, 2);
-    check("MT 4 per-note controller: dropped", m1n == 0);
+    check("MT 4 per-note controller: dropped", m1n == 0 && m2n == 0);
+    clear();
+    w[0] = 0x43653C00u;                       /* per-note pitch bend, group 4, ch 6, note 60 */
+    w[1] = 0x81234567u;
+    in(w, 2);
+    check("MT 4 per-note pitch bend: handed on with its 32 bits", m1n == 0 && m2n == 2 && m2[0] == 0x653C00u && m2[1] == 0x81234567u);
     clear();
     for (i = 0; i < 16u; i++)                 /* a 128-bit Flex Data, then a note: the note still arrives */
         w[i] = i == 0 ? 0xD0000000u : i < 4u ? 0x12345678u : 0;
@@ -224,6 +231,10 @@ int main(void)
     check("pitch bend centre 0x2000 -> 0x80000000", n == 2 && w[0] == 0x40E00000u && w[1] == 0x80000000u);
     n = ump_from_m1(0xEu | 0xE0u << 8 | 0x7Fu << 16 | 0x7Fu << 24, w);
     check("pitch bend top 0x3FFF -> 0xFFFFFFFF", n == 2 && w[1] == 0xFFFFFFFFu);
+    n = ump_m2cv(0x603C00u, 0x81000000u, w);
+    check("our own per-note pitch bend, note 60 -> MT 4 as it is", n == 2 && w[0] == 0x40603C00u && w[1] == 0x81000000u);
+    n = ump_m2cv(0xE50000u, 0xFF000000u, w);
+    check("our own pitch bend, ch 6 -> MT 4 as it is", n == 2 && w[0] == 0x40E50000u && w[1] == 0xFF000000u);
     n = ump_from_m1(0xDu | 0xD5u << 8 | 100u << 16, w);
     check("channel pressure 100 -> MT 4, 0xC9249249", n == 2 && w[0] == 0x40D50000u && w[1] == 0xC9249249u);
     n = ump_from_m1(0xFu | 0xF8u << 8, w);

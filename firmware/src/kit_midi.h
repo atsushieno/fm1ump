@@ -5,6 +5,8 @@
  * Define before the #include (all but MIDI_NOTE optional):
  *   MIDI_NOTE(on, note, vel)   a note starts (on 1, vel 1..127) or ends (on 0); the pedal is already applied
  *   MIDI_CC(n, v)              a CC this file does not take itself (not 1, 7, 64, 120, 123)
+ *   MIDI_NOTE_BEND(note, v)    a per-note pitch bend (MIDI 2.0), 32 bits, 0x80000000 = the center. It belongs to the
+ *                              note number until the next one, so keep it for notes that start later
  *   MIDI_PROGRAM(n)            a program change, 0..127
  *   MIDI_PANIC()               all notes off: silence everything now (MIDI_NOTE(0, ..) came for the held ones)
  * Then:
@@ -14,6 +16,7 @@
  *                              the main loop, it may load a sound); clock and transport go to kit_clock.h by the hook
  *   key_note(on, note, vel)    your panel's notes through the same pedal (and out over USB on midi_out_ch)
  *   midi_src                   where the last note came from: 1 USB, 2 the TRS jack (0 the panel)
+ *   midi_note_src              the same for the note now starting, inside MIDI_NOTE(1, ..); 0 = the panel
  *   midi_bend                  -8192..8191 as it came; bend_q12() in the ISR: the bend slewed, in 1/4096 semitone
  *                              (BEND_RANGE semitones at the end, default 2), pitch_q16() makes a frequency factor
  *   midi_mod, midi_vol         0..127 (the mod wheel; CC 7, 127 at power-on: midi_vol_q15() to scale your output)
@@ -25,7 +28,7 @@
 #endif
 
 static uint8_t midi_ch;                         /* 0 OMNI, 1..16 */
-static uint32_t midi_src;
+static uint32_t midi_src, midi_note_src;
 static volatile int32_t midi_bend;              /* -8192..8191 */
 static volatile uint32_t midi_mod, midi_vol = 127, midi_sustain;
 static uint32_t mk_sus[4];                      /* notes let go while the pedal was down: bit n */
@@ -82,7 +85,7 @@ static void midi_poll(uint32_t notes_only)
             mk_back[0] = st; mk_back[1] = d1; mk_back[2] = d2; mk_back[3] = (uint8_t)src;
             break;
         }
-        if (ty == 0x90u && d2) { mk_note(1, d1, d2); midi_src = (uint32_t)src; }
+        if (ty == 0x90u && d2) { midi_note_src = (uint32_t)src; mk_note(1, d1, d2); midi_note_src = 0; midi_src = (uint32_t)src; }
         else if (ty == 0x80u || ty == 0x90u) mk_note(0, d1, 0);
         else if (ty == 0xE0u) midi_bend = (int32_t)(d1 | d2 << 7) - 8192;
         else if (ty == 0xB0u) {
@@ -98,6 +101,9 @@ static void midi_poll(uint32_t notes_only)
             else MIDI_CC(d1, d2);
 #endif
         }
+#ifdef MIDI_NOTE_BEND
+        else if (ty == 0x60u) MIDI_NOTE_BEND(d1, midi_value);
+#endif
 #ifdef MIDI_PROGRAM
         else if (ty == 0xC0u) MIDI_PROGRAM(d1);
 #endif

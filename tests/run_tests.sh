@@ -23,9 +23,14 @@ run "SMK-37 app on the host: the default script" env BOARD=smk37 sh tests/run_ho
 run "FM-1 MIDI: USB, the TRS jack, a clock, the channel" sh tests/run_host.sh tests/scripts/midi.txt
 run "SMK-37: velocity, a pad, an outer key, the pitch wheel" env BOARD=smk37 sh tests/run_host.sh tests/scripts/smk37.txt
 run "FM-1 basics: GLOBAL page, click, PLAY, a MIDI clock, bend, sustain, CC 7, all notes off" sh tests/run_host.sh tests/scripts/basics.txt
+run "FM-1 KNOB 1-4: the app sends and sounds the bends" sh tests/run_host.sh tests/scripts/bend.txt
+run "FM-1 MIDI 2.0: per-note pitch bend from the host" sh tests/run_host.sh tests/scripts/bend_in.txt
 run "MIDI clock sync: locked to a master for 5 minutes, no drift (kit_clock.h)" python3 tests/clock_sync_test.py
 $CC -Ifirmware/hal -Ifirmware/src -o "$OUT/backup_test" tests/backup_test.c
 run "backup over SysEx: HELLO, READ, ERASE, WRITE, DONE, the region guard (kit_backup.h)" "$OUT/backup_test"
+
+$CC -Ifirmware/src -o "$OUT/bend_test" tests/bend_test.c
+run "KNOB 1-4: per-note pitch bend for the last three notes, pitch bend (kit_bend.h)" "$OUT/bend_test"
 
 $CC -Ifirmware/src -o "$OUT/ump_test" tests/ump_test.c
 run "USB-MIDI 2.0 (usb_ump.h): UMP in and out, SysEx7, MIDI 2.0 -> 1.0, endpoint and function block discovery" "$OUT/ump_test"
