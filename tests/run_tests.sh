@@ -86,6 +86,11 @@ done
 [ "$found" = 1 ] || echo "(no SMK-37 packages in build/: BOARD=smk37 sh build.sh first)"
 
 run "installer (tools/fm1_install.py): FM-1 and SMK-37, install and the update-mode resume check the model" python3 tests/install_test.py
+if command -v node >/dev/null; then
+    run "web installer (web/): the built package on a simulated FM-1" node tests/web_install_test.mjs
+else
+    echo "(no node: the web installer's test skipped)"
+fi
 
 [ "$fail" = 0 ] && echo "ALL TESTS PASSED" || echo "SOME TESTS FAILED"
 exit "$fail"

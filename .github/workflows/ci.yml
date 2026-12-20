@@ -1,0 +1,89 @@
+# Build the FM-1 firmware, run the host tests, and publish main's build with its install page on GitHub Pages:
+# https://atsushieno.github.io/fm1ump/ (once: repository Settings > Pages > Source: GitHub Actions).
+# Tagged releases, with the SMK-37 builds, are release.yml's.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+
+      - name: Python packages
+        run: python3 -m pip install Pillow
+
+      - name: Cached toolchain and SDK
+        id: jieli
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.jieli
+            ~/fw-AC79_AIoT_SDK
+          key: jieli-${{ runner.os }}-AC79NN_SDK_V1.2.1_2023-12-13-${{ hashFiles('tools/get_toolchain.sh') }}
+
+      - name: JieLi toolchain (pkgman.jieliapp.com)
+        if: steps.jieli.outputs.cache-hit != 'true'
+        run: sh tools/get_toolchain.sh
+
+      - name: JieLi AC79 SDK (only the three files that go into the package)
+        if: steps.jieli.outputs.cache-hit != 'true'
+        run: |
+          for i in 1 2 3; do                     # (gitee.com drops a clone now and then: try again)
+            rm -rf ~/fw-AC79_AIoT_SDK
+            git clone --depth 1 --filter=blob:none --no-checkout --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+                https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git ~/fw-AC79_AIoT_SDK &&
+              git -C ~/fw-AC79_AIoT_SDK sparse-checkout set --no-cone /cpu/wl82/tools/uboot.boot \
+                /cpu/wl82/tools/cfg_tool.bin /cpu/wl82/tools/cfg/eq_cfg_hw.bin &&
+              git -C ~/fw-AC79_AIoT_SDK checkout && break
+            sleep 20
+          done
+          test -f ~/fw-AC79_AIoT_SDK/cpu/wl82/tools/uboot.boot
+
+      - name: Build
+        run: sh build.sh
+
+      - name: Host tests
+        run: sh tests/run_tests.sh
+
+      - name: Install page
+        run: sh tools/make_site.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fm1ump-fwsc
+          path: build/site/fm1ump.fwsc
+          if-no-files-found: error
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: build/site
+
+  pages:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
