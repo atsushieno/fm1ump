@@ -133,6 +133,7 @@ export class Updater {
     this.access = access;
     this.port = port;
     this.before = null;       // the ports when the install began
+    this.silent = [];         // the ports the last find() asked that did not answer
   }
 
   names() { return [...new Set(live(this.access.inputs).map((i) => i.name || ""))]; }
@@ -145,6 +146,7 @@ export class Updater {
 
   // the first matching port that answers the handshake (and want(identity)) -> { link, id }, or null
   async find(want = () => true) {
+    this.silent = [];
     for (const input of live(this.access.inputs)) {
       const output = this.askable(input.name || "") && outputFor(this.access, input);
       if (!output) continue;
@@ -152,6 +154,7 @@ export class Updater {
       const link = new Link(input, output);
       const id = await handshake(link, 2);
       if (id && want(id)) return { link, id };
+      if (!id) this.silent.push(input.name || "");
       link.close();
     }
     return null;
@@ -194,6 +197,7 @@ export class Updater {
   // step("check" | "loader" | "write" | "reboot", percent of the write)
   async install({ image, product }, step = () => {}) {
     const dev = await this.find();
+    if (!dev && this.silent.length) throw new InstallError("silent", `No answer from ${this.silent.join(", ")}.`);
     if (!dev) throw new InstallError("notfound", "FM-1 not found. Check the USB cable and close other apps and tabs that use MIDI, then try again.");
     const refuse = (code, msg) => { dev.link.close(); throw new InstallError(code, msg); };
     if (dev.id.model !== product.split("_")[0]) refuse("model", `The connected device is ${dev.id.text}, not an FM-1.`);
@@ -226,7 +230,7 @@ export class Updater {
       step("reboot", 100);
       await sleep(DELAY.reboot);
       const back = await this.waitFor((id) => !id.loader, DELAY.waitReboot);
-      if (!back) throw new InstallError("noreturn", "Written, but the FM-1 did not come back. Switch it off and on.");
+      if (!back) throw new InstallError("noreturn", "Written, but the FM-1 did not answer after its restart. Switch it off and on.");
       back.link.close();
       if (back.id.text !== product) throw new InstallError("mismatch", `Written, but the FM-1 reports ${back.id.text} instead of ${product}.`);
       return back.id.text;

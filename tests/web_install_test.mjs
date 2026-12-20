@@ -16,7 +16,7 @@ const FINISH_CHECK = 0xE0000000, FINISH_WRITE = 0xF0000000;
 class FakeFM1 {
   constructor(image, opt = {}) {
     Object.assign(this, { image, identity: "FM-1_015", name: "FM-1", after: "FM-1_990", loader: ["ota-FM-1_900", "Felucca Update"],
-      unplugAfter: 0, stallAfter: 0, badAddr: null }, opt);
+      unplugAfter: 0, stallAfter: 0, badAddr: null, mute: "" }, opt);
     this.upgrades = this.served = this.bad = 0;
     this.written = new Uint8Array(image.length);
     this.inputs = new Map();
@@ -47,6 +47,7 @@ class FakeFM1 {
     setTimeout(() => input.onmidimessage?.({ data: Uint8Array.from([0xF0, ...pack7(body), 0xF7]) }), 0);
   }
   rx(d) {
+    if (this.identity === this.mute) return;                      // macOS speaks the wrong protocol: nothing arrives
     if (d.length === 10 && d[2] === 0x32) {                       // the identity query
       const t = [...new TextEncoder().encode(this.identity)];
       this.tx([0, 0x59, 0x11, 0, 0, 0, ...t, ...Array(28 - t.length).fill(0)]);
@@ -115,6 +116,10 @@ r = await run({ name: "Some Keyboard" });
 ok(r.code === "notfound" && !r.dev.upgrades && !r.dev.bad, "a port with another name is not asked");
 r = await run({ name: "Some Keyboard" }, "Some Keyboard");
 ok(r.id === product, "... unless the user picks it");
+r = await run({ name: "Felucca MIDI 2.0", mute: "FM-1_015" });
+ok(r.code === "silent" && !r.dev.upgrades, "an FM-1 port that does not answer -> silent, not notfound");
+r = await run({ mute: product });
+ok(r.code === "noreturn", "... and the same after the restart -> noreturn");
 r = await run({ identity: "SMK-37 Pro_016" });
 ok(r.code === "model" && !r.dev.upgrades, "another model -> refused, nothing sent");
 r = await run({ identity: "ota-FM-1_015" });

@@ -37,8 +37,20 @@ To try the install page with your own build, run `tools/make_site.sh`, then
 Installing firmware is at your own risk. If it doesn't start, switch the FM-1 on and press **OCT-** within 2 seconds:
 that opens the USB rescue, where you can install another build.
 
-If macOS still shows the FM-1 as MIDI 1.0, remove it in Audio MIDI Setup (Window > Show MIDI Studio) and plug it in
-again.
+## If the FM-1 isn't found
+
+fm1ump is a MIDI 2.0 device, and most other FM-1 firmwares are MIDI 1.0. After you change from one to the other, the
+computer or the browser may go on using what it knew about the old firmware, and then no web installer gets an answer:
+
+1. Unplug the FM-1, and close other apps and tabs that use MIDI.
+2. Quit the browser completely, not just the tab, and open it again. A running browser can keep the old list of ports for
+   every page.
+3. Plug the FM-1 in and try again.
+
+**macOS only:** macOS also saves the old MIDI setting. If the steps above aren't enough, then after step 1 open Audio MIDI
+Setup, then Window > Show MIDI Studio, and remove the greyed-out FM-1 (it may be called `Felucca`). Then go on with step 2.
+
+This has been seen on macOS. Windows, Linux and Android haven't been tested yet.
 
 ## License
 

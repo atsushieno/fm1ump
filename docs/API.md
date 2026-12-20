@@ -205,9 +205,11 @@ rescue and the update loader stay USB-MIDI 1.0. The formats: `firmware/src/usb_u
 macOS keeps one record per USB id, whatever the port: if the FM-1 ran another firmware with the same id (the
 pid.codes test id 1209:0001, which many FM-1 firmwares use) before, CoreMIDI may go on treating it as USB-MIDI 1.0
 (an old name, no "MIDI 2.0" endpoint) while the FM-1 speaks UMP, and nothing arrives either way; or keep the protocol
-of an older Dinghy (its endpoints showing MIDI 1.0). Unplug the FM-1,
+of an older Dinghy (its endpoints showing MIDI 1.0). The other way round too: after this firmware, one with USB-MIDI 1.0
+only keeps the `Felucca MIDI 2.0` endpoint and answers nothing, no installer either. Unplug the FM-1,
 remove that device in Audio MIDI Setup (Window > Show MIDI Studio), plug it in again: it comes back as `Felucca`
-with a `MIDI 2.0` endpoint and one per Group Terminal Block.
+with a `MIDI 2.0` endpoint and one per Group Terminal Block. A browser
+that was running keeps the old ports for every page until it is quit and opened again.
 
 ## Storage: settings, blobs, slots
 

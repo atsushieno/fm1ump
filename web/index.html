@@ -24,9 +24,21 @@
 <p><button type="button" id="install" disabled>Install</button></p>
 <p><progress id="bar" max="100" value="0" aria-label="Progress" hidden></progress></p>
 <p id="status" role="status">Loading the firmware…</p>
+<div id="stale" hidden>
+  <p>The computer or the browser may still be using what it knew about the FM-1's previous firmware. On any computer:</p>
+  <ol>
+    <li>Unplug the FM-1, and close other apps and tabs that use MIDI.</li>
+    <li>Quit the browser completely, not just this tab, and open it again.</li>
+    <li>Plug the FM-1 in, come back to this page and try again.</li>
+  </ol>
+  <p><strong>macOS only,</strong> if that isn't enough: after step 1, open Audio MIDI Setup, then Window &gt; Show MIDI
+    Studio, and remove the greyed-out FM-1 (it may have a firmware's name, such as Felucca). Then go on with step 2.</p>
+</div>
 <footer>
   <p>If it doesn't start afterwards, switch the FM-1 on and press OCT- within 2 seconds: that opens the USB rescue, where
     this page can install again.</p>
+  <p><a href="https://github.com/atsushieno/fm1ump#if-the-fm-1-isnt-found">If the FM-1 isn't found</a> after changing
+    firmware</p>
   <p><span id="build"></span><a href="fm1ump.fwsc" download>Download the .fwsc</a> ·
     <a id="source" href="https://github.com/atsushieno/fm1ump">Source</a> (GPL-3.0-only, no warranty) · Based on
     <a href="https://github.com/zvenson/dinghy">Dinghy</a> and <a href="https://github.com/hugelton/Felucca">Felucca</a></p>
@@ -70,6 +82,7 @@ function offerPorts(names) {
 $("install").addEventListener("click", async () => {
   busy = $("install").disabled = true;
   $("bar").hidden = false;
+  $("stale").hidden = true;
   $("bar").value = 0;
   let up = null;
   try {
@@ -81,7 +94,8 @@ $("install").addEventListener("click", async () => {
     $("bar").hidden = true;
     if (!up) say("MIDI access was not allowed. Allow MIDI in the site settings, then try again.");
     else say(e.code === "notfound" && up.names().length ? `${e.message} If the FM-1 has another name, pick its MIDI port above.` : e.message);
-    if (up && e.code === "notfound") offerPorts(up.names());
+    if (e.code === "notfound" || e.code === "silent") offerPorts(up.names());
+    $("stale").hidden = e.code !== "silent" && e.code !== "noreturn";
   }
   busy = $("install").disabled = false;
 });
