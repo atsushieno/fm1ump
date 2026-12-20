@@ -39,8 +39,9 @@ that opens the USB rescue, where you can install another build.
 
 ## If the FM-1 isn't found
 
-fm1ump is a MIDI 2.0 device, and most other FM-1 firmwares are MIDI 1.0. After you change from one to the other, the
-computer or the browser may go on using what it knew about the old firmware, and then no web installer gets an answer:
+fm1ump offers both USB-MIDI 1.0 and USB-MIDI 2.0 (UMP), and the computer picks one. Firmware that only has USB-MIDI 1.0
+may follow or precede it on the same FM-1, and the computer or the browser can go on using what it knew about the old
+firmware. Then no web installer gets an answer:
 
 1. Unplug the FM-1, and close other apps and tabs that use MIDI.
 2. Quit the browser completely, not just the tab, and open it again. A running browser can keep the old list of ports for
